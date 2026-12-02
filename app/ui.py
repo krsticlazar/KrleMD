@@ -1,3 +1,5 @@
+import sys
+import textwrap
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -28,12 +30,12 @@ SUPPORTED_EXTENSIONS = (
     ".xml",
     ".zip",
     ".epub",
-    ".jpg",
-    ".jpeg",
-    ".png",
-    ".bmp",
-    ".tiff",
 )
+
+
+def resource_path(relative_path: str) -> Path:
+    base_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return base_path / relative_path
 
 
 if TkinterDnD is not None:
@@ -57,15 +59,12 @@ else:
 
 class KrleMDApp(BaseWindow):
     def __init__(self):
-        ctk.set_appearance_mode("Dark")
         super().__init__()
 
         self.title("KrleMD")
-        self.geometry("620x480")
-        self.minsize(600, 460)
 
         try:
-            self.iconbitmap("assets/icon.ico")
+            self.iconbitmap(str(resource_path("assets/icon.ico")))
         except tk.TclError:
             pass
 
@@ -86,11 +85,11 @@ class KrleMDApp(BaseWindow):
         self._build_header()
         self._build_content()
         self._build_status()
+        self._fit_to_content()
         self._set_idle_state()
 
-        import_error = get_markitdown_error()
-        if import_error:
-            self._set_status(import_error, "error")
+        if get_markitdown_error():
+            self._set_status("MarkItDown is missing. See README, Step 2.", "error")
 
     def _build_header(self) -> None:
         header = ctk.CTkFrame(self, fg_color="transparent")
@@ -128,7 +127,6 @@ class KrleMDApp(BaseWindow):
             font=self.small_font,
         )
         self.theme_switch.grid(row=0, column=1)
-        self.theme_switch.select()
 
         dark_label = ctk.CTkLabel(theme_frame, text="Dark", font=self.small_font, text_color=("gray35", "gray70"))
         dark_label.grid(row=0, column=2, padx=(8, 0))
@@ -156,7 +154,7 @@ class KrleMDApp(BaseWindow):
         self.drop_label = ctk.CTkLabel(self.drop_frame, text=drop_title, font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"))
         self.drop_label.grid(row=0, column=0, sticky="s", pady=(18, 2))
 
-        drop_hint = "Supported: PDF, DOCX, PPTX, XLSX, images, HTML, CSV, EPUB, ZIP"
+        drop_hint = "Supported: PDF, DOCX, PPTX, XLSX, HTML, CSV, EPUB, ZIP"
         self.drop_hint_label = ctk.CTkLabel(self.drop_frame, text=drop_hint, font=self.small_font, text_color=("gray40", "gray66"))
         self.drop_hint_label.grid(row=1, column=0, sticky="n", pady=(2, 18))
 
@@ -237,6 +235,16 @@ class KrleMDApp(BaseWindow):
         self.open_button = ctk.CTkButton(status, text="Open", width=84, command=self.open_last_output, font=self.default_font)
         self.open_button.grid(row=0, column=1)
 
+    def _fit_to_content(self) -> None:
+        """Open at the smallest size the layout allows, measured with the progress bar shown so converting never clips it."""
+        self.progress.grid()
+        self.update_idletasks()
+        width = self._reverse_window_scaling(self.winfo_reqwidth())
+        height = self._reverse_window_scaling(self.winfo_reqheight())
+        self.progress.grid_remove()
+        self.minsize(width, height)
+        self.geometry(f"{width}x{height}")
+
     def _enable_drop_target(self, widget) -> None:
         widget.drop_target_register(DND_FILES)
         widget.dnd_bind("<<Drop>>", self.handle_drop)
@@ -269,6 +277,9 @@ class KrleMDApp(BaseWindow):
         return event.action
 
     def set_selected_file(self, path: str) -> None:
+        if self.is_converting:
+            return
+
         file_path = Path(path)
 
         if not file_path.is_file():
@@ -281,7 +292,7 @@ class KrleMDApp(BaseWindow):
         if file_path.suffix.lower() in SUPPORTED_EXTENSIONS:
             self._set_status("Ready", "neutral")
         else:
-            self._set_status("File selected. Conversion support depends on MarkItDown.", "neutral")
+            self._set_status("This file type may not convert.", "neutral")
         self._set_idle_state()
 
     def start_conversion(self) -> None:
@@ -290,11 +301,16 @@ class KrleMDApp(BaseWindow):
 
         import_error = get_markitdown_error()
         if import_error:
-            self._set_status(import_error, "error")
+            self._set_status("MarkItDown is missing. See README, Step 2.", "error")
             messagebox.showerror("MarkItDown setup required", import_error)
             return
 
         output_path = get_output_path(self.selected_file, self.output_dir)
+        if Path(output_path).exists() and not messagebox.askyesno(
+            "Replace file?", f"{output_path} already exists.\n\nReplace it?", icon="warning"
+        ):
+            return
+
         self.is_converting = True
         self.last_output_path = None
         self._set_status("Converting...", "neutral")
@@ -315,9 +331,13 @@ class KrleMDApp(BaseWindow):
             self._set_status(f"Done! Saved to: {self._shorten_path(output_path)}", "success")
         else:
             self.last_output_path = None
-            self._set_status(message or "Conversion failed.", "error")
+            message = message or "Conversion failed."
+            # The window is sized for a one-line status; MarkItDown errors can be many lines, so the full text goes in a dialog.
+            self._set_status(textwrap.shorten(message, 50, placeholder=" ..."), "error")
 
         self._set_idle_state()
+        if not success:
+            messagebox.showerror("Conversion failed", message)
 
     def open_last_output(self) -> None:
         if self.last_output_path:
@@ -351,7 +371,7 @@ class KrleMDApp(BaseWindow):
         self.status_var.set(message)
         self.status_label.configure(text_color=colors.get(level, colors["neutral"]))
 
-    def _shorten_path(self, path: str, max_length: int = 72) -> str:
+    def _shorten_path(self, path: str, max_length: int = 34) -> str:
         if len(path) <= max_length:
             return path
 
@@ -360,4 +380,5 @@ class KrleMDApp(BaseWindow):
         if len(compact) <= max_length:
             return compact
 
-        return f"...\\{output_path.name}"
+        name = output_path.name
+        return f"...\\{name}" if len(name) <= max_length - 4 else f"{name[:max_length - 6]}...md"

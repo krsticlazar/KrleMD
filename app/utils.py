@@ -1,4 +1,3 @@
-import os
 import subprocess
 from pathlib import Path
 
@@ -12,14 +11,9 @@ def get_output_path(input_path: str, output_dir: str | None = None) -> str:
 def open_file_in_explorer(path: str) -> None:
     target = Path(path).resolve()
 
-    if os.name == "nt":
-        if target.is_file():
-            subprocess.Popen(["explorer.exe", f"/select,{target}"])
-        else:
-            folder = target if target.is_dir() else target.parent
-            subprocess.Popen(["explorer.exe", str(folder)])
-        return
-
-    folder = target.parent if target.is_file() else target
-    opener = "open" if os.name == "posix" and os.uname().sysname == "Darwin" else "xdg-open"
-    subprocess.Popen([opener, str(folder)])
+    if target.is_file():
+        # One string on purpose: a list makes Python quote the whole "/select,..." when the path has spaces, and Explorer then opens Documents.
+        subprocess.Popen(f'explorer.exe /select,"{target}"')
+    else:
+        folder = target if target.is_dir() else target.parent
+        subprocess.Popen(["explorer.exe", str(folder)])

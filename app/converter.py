@@ -1,17 +1,21 @@
+import functools
+import sys
+import types
 import warnings
 from pathlib import Path
 
-_MARKITDOWN_CLASS = None
-_MARKITDOWN_IMPORT_ERROR: ImportError | None = None
-_MARKITDOWN_IMPORT_ATTEMPTED = False
+
+class _NoMagika:
+    """Stand-in for magika: no content guess, so MarkItDown picks the converter by file extension."""
+
+    def identify_stream(self, stream):
+        return types.SimpleNamespace(status="skipped")
 
 
+@functools.cache
 def _load_markitdown():
-    global _MARKITDOWN_CLASS, _MARKITDOWN_IMPORT_ERROR, _MARKITDOWN_IMPORT_ATTEMPTED
-
-    if _MARKITDOWN_IMPORT_ATTEMPTED:
-        return _MARKITDOWN_CLASS
-
+    # magika sniffs file content with onnxruntime + numpy (~13 MB in the exe); we always convert real paths, so the extension is enough.
+    sys.modules["magika"] = types.SimpleNamespace(Magika=_NoMagika)
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings(
@@ -20,13 +24,14 @@ def _load_markitdown():
                 category=RuntimeWarning,
             )
             from markitdown import MarkItDown
-    except ImportError as exc:
-        _MARKITDOWN_IMPORT_ERROR = exc
-    else:
-        _MARKITDOWN_CLASS = MarkItDown
 
-    _MARKITDOWN_IMPORT_ATTEMPTED = True
-    return _MARKITDOWN_CLASS
+            from app.excel import ExcelConverter
+    except ImportError:
+        return None
+
+    markitdown = MarkItDown()
+    markitdown.register_converter(ExcelConverter())
+    return markitdown
 
 
 def get_markitdown_error() -> str | None:
@@ -45,8 +50,6 @@ def convert_file(input_path: str, output_path: str) -> tuple[bool, str]:
     if import_error:
         return False, import_error
 
-    markitdown_class = _load_markitdown()
-
     input_file = Path(input_path)
     output_file = Path(output_path)
 
@@ -54,10 +57,11 @@ def convert_file(input_path: str, output_path: str) -> tuple[bool, str]:
         return False, "Input file does not exist."
 
     try:
+        result = _load_markitdown().convert(str(input_file))
+        if not (result.text_content or "").strip():
+            return False, "No text could be extracted from this file."
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        md = markitdown_class()
-        result = md.convert(str(input_file))
-        output_file.write_text(result.text_content or "", encoding="utf-8")
+        output_file.write_text(result.text_content, encoding="utf-8")
         return True, ""
     except Exception as exc:
         return False, str(exc)
